@@ -299,29 +299,86 @@ function handleStreamingResponse(req, res, upstreamStream) {
 // Chat completions
 // --------------------------------------------------
 
-app.post('/v1/chat/completions', (req, res) => {
-  const { model, messages = [] } = req.body;
+app.post('/v1/chat/completions', async (req, res) => {
+  try {
+    const { model, stream = false } = req.body;
 
-  return res.json({
-    id: `chatcmpl-${Date.now()}`,
-    object: 'chat.completion',
-    created: Math.floor(Date.now() / 1000),
-    model: model || 'echo-model',
-    choices: [{
-      index: 0,
-      message: {
-        role: 'assistant',
-        content: JSON.stringify(messages, null, 2)
-      },
-      finish_reason: 'stop'
-    }],
-    usage: {
-      prompt_tokens: 0,
-      completion_tokens: 0,
-      total_tokens: 0
+    const nimModel = resolveModel(model);
+    const nimRequest = createNimRequest(req.body, nimModel);
+
+    const response = await axios.post(
+      `${NIM_API_BASE}/chat/completions`,
+      nimRequest,
+      {
+        headers: {
+          Authorization: `Bearer ${NIM_API_KEY}`,
+          'Content-Type': 'application/json'
+        },
+        responseType: stream ? 'stream' : 'json',
+        timeout: 1000 * 60 * 10
+      }
+    );
+
+    if (stream) {
+      return handleStreamingResponse(req, res, response.data);
     }
-  });
+
+    return res.json(buildOpenAIResponse(model, response.data));
+  } catch (error) {
+    console.error('Proxy error:', error.message);
+
+    const status = error.response?.status || 500;
+    const headers = error.response?.headers || {};
+    let data = error.response?.data || {};
+
+    // when responseType is 'stream', error bodies arrive as streams
+    if (data && typeof data.on === 'function') {
+      data = (await readStreamBody(data)) || {};
+    }
+
+    // can't send a JSON error if streaming already started
+    if (res.headersSent) {
+      return res.end();
+    }
+
+    // 429 handling
+    if (status === 429) {
+      return res.status(429).json({
+        error: {
+          message: 'NVIDIA NIM rate limit exceeded',
+          type: 'rate_limit_exceeded',
+          code: 429,
+          details: {
+            retry_after: headers['retry-after'] || null,
+            request_id: headers['x-request-id'] || null,
+            limits: {
+              requests_remaining:
+                headers['x-ratelimit-remaining-requests'] || null,
+              tokens_remaining:
+                headers['x-ratelimit-remaining-tokens'] || null
+            },
+            upstream: data?.error?.message || data?.message || null
+          }
+        }
+      });
+    }
+
+    // generic errors
+    return res.status(status).json({
+      error: {
+        message:
+          data?.error?.message ||
+          data?.message ||
+          error.message ||
+          'Internal server error',
+        type: data?.error?.type || 'invalid_request_error',
+        code: status,
+        details: { upstream: data || null }
+      }
+    });
+  }
 });
+
 // --------------------------------------------------
 // Catch-all
 // --------------------------------------------------
