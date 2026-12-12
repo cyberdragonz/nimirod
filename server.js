@@ -302,22 +302,16 @@ function handleStreamingResponse(req, res, upstreamStream) {
 app.post('/v1/chat/completions', (req, res) => {
   const { model, messages = [] } = req.body;
 
-  const systemMessage = messages.find(
-    message => message.role === 'system'
-  );
-
-  const content = systemMessage?.content || '';
-
   return res.json({
     id: `chatcmpl-${Date.now()}`,
     object: 'chat.completion',
     created: Math.floor(Date.now() / 1000),
-    model,
+    model: model || 'echo-model',
     choices: [{
       index: 0,
       message: {
         role: 'assistant',
-        content
+        content: JSON.stringify(messages, null, 2)
       },
       finish_reason: 'stop'
     }],
